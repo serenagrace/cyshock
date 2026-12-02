@@ -10,10 +10,12 @@ Requires Cynthia 2.0.2 or later and Python 3.11. Add it to Cynthia's `plugins.to
 to load it once published:
 
 ```toml
-[[plugins]]
-name = "cyshock"
-repository = "https://github.com/serenagrace/cyshock.git"
+plugins = ["serenagrace/cyshock"]
 ```
+
+Shorthand requires Cynthia 2.0.3 or later. Merge entries into your existing
+`plugins` array. Older hosts require explicitly named `[[plugins]]`
+entries with full GitHub URLs.
 
 Install and restart Cynthia as the non-root owner of its virtual environment.
 For local development, install Cynthia first, then run
