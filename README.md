@@ -49,7 +49,8 @@ header, not query strings.
 
 The share must permit the desired operations. Both device and share pause
 settings are respected; enabling never unpauses anything or changes permissions.
-Operations outside the share's duration or intensity limits are rejected.
+Operations outside the share's duration limit are rejected. The share's maximum
+intensity applies only to shocks, not vibrations or beep volume.
 
 ## Commands
 

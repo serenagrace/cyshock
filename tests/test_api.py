@@ -62,7 +62,7 @@ def test_current_api_resolves_share_and_publishes_supported_actions(
         requests.append(request.path)
         assert request.headers["X-PiShock-Api-Key"] == "example-key"
         assert not request.query
-        records = [shared_target(shareCode="other"), shared_target()]
+        records = [shared_target(shareCode="other"), shared_target(maxIntensity=25)]
         if capitalized_fields:
             records = [
                 {key[:1].upper() + key[1:]: value for key, value in record.items()}
@@ -104,7 +104,7 @@ def test_current_api_resolves_share_and_publishes_supported_actions(
             assert commands == []
             await client.beep(duration=0.1)
             await client.beep(duration=1, volume=60)
-            await client.buzz(duration=1.5, intensity=20)
+            await client.buzz(duration=1.5, intensity=100)
             await client.shock(duration=0.3, intensity=25)
         finally:
             await runner.cleanup()
@@ -117,7 +117,7 @@ def test_current_api_resolves_share_and_publishes_supported_actions(
         [
             ("b", 100, 100),
             ("b", 60, 1000),
-            ("v", 20, 1500),
+            ("v", 100, 1500),
             ("v", 40, 1000),
             ("s", 25, 300),
         ],
@@ -248,7 +248,10 @@ def test_registered_share_still_requires_unpaused_permitted_device(
         ("v", 6, 10, {}),
         ("v", float("nan"), 10, {}),
         ("v", 1, True, {}),
-        ("v", 1, 41, {}),
+        ("v", 1, 0, {}),
+        ("v", 1, 101, {}),
+        ("s", 1, 41, {}),
+        ("s", 1, 10, {"maxIntensity": None}),
         ("b", 1, 0, {}),
         ("b", 1, 101, {}),
         ("b", 1, True, {}),

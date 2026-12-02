@@ -162,7 +162,7 @@ class PiShockClient:
             or duration > maximum_duration
         ):
             raise PiShockError("Duration exceeds the PiShock share's limit.")
-        if mode in ("v", "s"):
+        if mode == "s":
             maximum = target.get("maxIntensity")
             if type(maximum) is not int or intensity > maximum:
                 raise PiShockError("Intensity exceeds the share's limit.")
