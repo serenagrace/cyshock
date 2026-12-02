@@ -17,7 +17,8 @@ def target(**changes):
         "isPaused": False,
         "canBeep": True,
         "canVibrate": True,
-        "maxIntensity": 25,
+        "canShock": True,
+        "maxIntensity": 40,
         "maxDuration": 5,
     } | changes
 
@@ -39,7 +40,7 @@ def resolved_client(**changes):
 
 @pytest.mark.parametrize("capitalized_fields", [False, True])
 @pytest.mark.parametrize("claim_status", [204, 410])
-def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(
+def test_current_api_resolves_share_and_publishes_supported_actions(
     monkeypatch, capitalized_fields, claim_status
 ):
     requests, commands = [], []
@@ -104,15 +105,24 @@ def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(
             await client.beep(duration=0.1)
             await client.beep(duration=1, volume=60)
             await client.buzz(duration=1.5, intensity=20)
+            await client.shock(duration=0.3, intensity=25)
         finally:
             await runner.cleanup()
 
     asyncio.run(run())
     assert len(requests) == 3
-    assert len(commands) == 3
+    assert len(commands) == 5
     for command, (mode, intensity, duration) in zip(
-        commands, [("b", 100, 100), ("b", 60, 1000), ("v", 20, 1500)]
+        commands,
+        [
+            ("b", 100, 100),
+            ("b", 60, 1000),
+            ("v", 20, 1500),
+            ("v", 40, 1000),
+            ("s", 25, 300),
+        ],
     ):
+        warning = mode == "v" and intensity == 40
         assert command == {
             "Operation": "PUBLISH",
             "PublishCommands": [
@@ -127,7 +137,7 @@ def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(
                         "l": {
                             "u": 30,
                             "ty": "sc",
-                            "w": False,
+                            "w": warning,
                             "h": False,
                             "o": "CyShock",
                         },
@@ -233,13 +243,12 @@ def test_registered_share_still_requires_unpaused_permitted_device(
 @pytest.mark.parametrize(
     ("mode", "duration", "intensity", "changes"),
     [
-        ("s", 1, 10, {}),
         ("e", 1, 10, {}),
         ("v", 0, 10, {}),
         ("v", 6, 10, {}),
         ("v", float("nan"), 10, {}),
         ("v", 1, True, {}),
-        ("v", 1, 26, {}),
+        ("v", 1, 41, {}),
         ("b", 1, 0, {}),
         ("b", 1, 101, {}),
         ("b", 1, True, {}),
@@ -247,6 +256,7 @@ def test_registered_share_still_requires_unpaused_permitted_device(
         ("b", 2, 100, {"maxDuration": 1}),
         ("b", 1, 100, {"canBeep": False}),
         ("v", 1, 10, {"canVibrate": False}),
+        ("s", 1, 10, {"canShock": False}),
         ("v", 1, 10, {"isPaused": True}),
     ],
 )

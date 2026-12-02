@@ -132,9 +132,10 @@ class PiShockClient:
         await self._publish("v", duration, intensity, user)
 
     async def shock(self, duration=0.3, intensity=10, user=None):
-        await self._publish("s", duration, intensity, user)
+        await self._publish("v", 1, 40, None, warning=True)
+        await self._publish("s", duration, intensity, user, warning=False)
 
-    async def _publish(self, mode, duration, intensity, user=None):
+    async def _publish(self, mode, duration, intensity, user=None, warning=False):
         if mode not in ("b", "v", "s"):
             raise PiShockError("Only beep and vibration are supported.")
         if type(duration) not in (int, float) or not 0.1 <= duration <= 5:
@@ -179,7 +180,7 @@ class PiShockClient:
                         "l": {
                             "u": self._user_id,
                             "ty": "sc",
-                            "w": mode == "s",
+                            "w": warning,
                             "h": False,
                             "o": "CyShock"
                             + (

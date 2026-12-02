@@ -31,7 +31,9 @@ def interaction():
 
 
 def test_permitted_commands_enable_without_activation_and_disable(monkeypatch):
-    client = SimpleNamespace(resolve=AsyncMock(), beep=AsyncMock(), buzz=AsyncMock())
+    client = SimpleNamespace(
+        resolve=AsyncMock(), beep=AsyncMock(), buzz=AsyncMock(), shock=AsyncMock()
+    )
     factory = Mock(return_value=client)
     monkeypatch.setattr(applications, "PiShockClient", factory)
 
@@ -60,6 +62,10 @@ def test_permitted_commands_enable_without_activation_and_disable(monkeypatch):
         await commands.buzz.callback(commands, itx, duration=1, intensity=10)
         client.buzz.assert_awaited_once_with(
             duration=1, intensity=10, user="example-discord-user"
+        )
+        await commands.shock.callback(commands, itx, duration=0.3, intensity=20)
+        client.shock.assert_awaited_once_with(
+            duration=0.3, intensity=20, user="example-discord-user"
         )
         await commands.disable.callback(commands, itx)
         with pytest.raises(app_commands.CheckFailure, match="enable"):
