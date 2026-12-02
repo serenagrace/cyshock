@@ -5,19 +5,41 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cyshock"
 version = "1.0.0"
-description = "An empty Cynthia plugin"
+description = "PiShock control plugin for Cynthia"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11,<3.12"
-dependencies = ["cynthia>=2.0.0,<3"]
+dependencies = ["cynthia>=2.0.2,<3", "aiohttp>=3.11,<4"]
+
+[project.optional-dependencies]
+dev = ["pytest", "black", "isort", "pre-commit"]
 
 [tool.cynthia.plugin]
+config_defaults = "{\"cyshock\":{\"username\":\"\"}}"
+config_aliases = { "pishock_username" = "cyshock.username" }
+environment = ["PISHOCK_API_KEY", "PISHOCK_SHARE_CODE"]
+sensitive_environment = ["PISHOCK_API_KEY", "PISHOCK_SHARE_CODE"]
+permissions = ["cyshock"]
 api = 1
 name = "cyshock"
 requires = []
-applications = []
+applications = ["cyshock.applications"]
 daemons = []
 cogs = []
+replaces = []
 
 [tool.setuptools.packages.find]
 include = ["cyshock*"]
+
+[tool.isort]
+profile = "black"
+py_version = 311
+skip_gitignore = true
+extend_skip = ["env", "__pycache__", ".cache", ".pytest_cache", ".ruff_cache"]
+
+[tool.black]
+target-version = ["py311"]
+force-exclude = '(^|/)(env|venv|\.venv|__pycache__|\.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|\.tox|build|dist)/'
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

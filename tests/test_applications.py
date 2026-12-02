@@ -1,0 +1,132 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from cynthia.plugins import Plugin, PluginManager, read_manifest
+from cynthia.utils.config import Config
+from discord import app_commands
+
+from cyshock import applications
+from cyshock.api import PiShockError
+from cyshock.applications import PiShockCommands
+
+
+def interaction():
+    return SimpleNamespace(
+        user=SimpleNamespace(id=42, name="example-discord-user"),
+        client=SimpleNamespace(
+            owner="42",
+            config=Config({"cyshock": {"username": "example-user"}}),
+            env={
+                "PISHOCK_API_KEY": "example-key",
+                "PISHOCK_SHARE_CODE": "example-share",
+            },
+        ),
+        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+def test_owner_only_commands_enable_without_activation_and_disable(monkeypatch):
+    client = SimpleNamespace(resolve=AsyncMock(), beep=AsyncMock(), buzz=AsyncMock())
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(applications, "PiShockClient", factory)
+
+    async def run():
+        commands = PiShockCommands()
+        itx = interaction()
+        assert commands.allowed_contexts.dm_channel
+        assert not commands.allowed_contexts.guild
+        assert await commands.interaction_check(itx)
+        itx.user.id = 7
+        with pytest.raises(app_commands.CheckFailure, match="owner"):
+            await commands.interaction_check(itx)
+        itx.user.id = 42
+        with pytest.raises(app_commands.CheckFailure, match="enable"):
+            await commands.beep.callback(commands, itx)
+        await commands.enable.callback(commands, itx)
+        client.resolve.assert_awaited_once()
+        client.beep.assert_not_awaited()
+        client.buzz.assert_not_awaited()
+        await commands.beep.callback(commands, itx, duration=0.5)
+        client.beep.assert_awaited_once_with(duration=0.5, user="example-discord-user")
+        await commands.buzz.callback(commands, itx, duration=1, intensity=10)
+        client.buzz.assert_awaited_once_with(
+            duration=1, intensity=10, user="example-discord-user"
+        )
+        await commands.disable.callback(commands, itx)
+        with pytest.raises(app_commands.CheckFailure, match="enable"):
+            await commands.buzz.callback(commands, itx)
+        assert {cmd.name for cmd in commands.commands} == {
+            "enable",
+            "disable",
+            "status",
+            "beep",
+            "buzz",
+            "shock",
+        }
+
+    asyncio.run(run())
+    factory.assert_called_once_with("example-user", "example-key", "example-share")
+
+
+def test_failed_or_concurrent_operations_do_not_queue_and_fail_disabled():
+    async def run():
+        commands = PiShockCommands()
+        client = SimpleNamespace(
+            beep=AsyncMock(side_effect=PiShockError("Not confirmed."))
+        )
+        commands._api = client
+        itx = interaction()
+        async with commands._lock:
+            with pytest.raises(app_commands.CheckFailure, match="in progress"):
+                await commands.beep.callback(commands, itx)
+        client.beep.assert_not_awaited()
+        with pytest.raises(app_commands.CheckFailure, match="now disabled"):
+            await commands.beep.callback(commands, itx)
+        assert commands._api is None
+        with pytest.raises(app_commands.CheckFailure, match="enable"):
+            await commands.beep.callback(commands, itx)
+        client.beep.assert_awaited_once()
+        itx.followup.send.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_failed_enable_does_not_keep_previously_enabled_access(monkeypatch):
+    client = SimpleNamespace(
+        resolve=AsyncMock(side_effect=PiShockError("Access denied.")),
+        beep=AsyncMock(),
+        buzz=AsyncMock(),
+    )
+    monkeypatch.setattr(applications, "PiShockClient", Mock(return_value=client))
+
+    async def run():
+        commands = PiShockCommands()
+        commands._api = object()
+        with pytest.raises(app_commands.CheckFailure, match="Access denied"):
+            await commands.enable.callback(commands, interaction())
+        assert commands._api is None
+        client.beep.assert_not_awaited()
+        client.buzz.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_manifest_registers_settings_and_redacts_secrets():
+    plugin = read_manifest(
+        Path(__file__).parents[1],
+        Plugin("cyshock", "https://github.com/serenagrace/cyshock"),
+    )
+    manager = PluginManager()
+    manager.active["cyshock"] = plugin
+    config = Config(
+        {"pishock_username": "example-user"}, registry=manager.settings_registry()
+    )
+    assert config.get("cyshock.username") == "example-user"
+    assert set(plugin.sensitive_environment) == {
+        "PISHOCK_API_KEY",
+        "PISHOCK_SHARE_CODE",
+    }
