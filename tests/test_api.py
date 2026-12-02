@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -18,7 +18,16 @@ def target(**changes):
         "canBeep": True,
         "canVibrate": True,
         "maxIntensity": 25,
+        "maxDuration": 5,
     } | changes
+
+
+def shared_target(**changes):
+    record = target()
+    record["id"] = record.pop("shockerId")
+    record["paused"] = record.pop("isPaused")
+    record["sharePaused"] = False
+    return record | changes
 
 
 def resolved_client(**changes):
@@ -28,38 +37,44 @@ def resolved_client(**changes):
     return client
 
 
-def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(monkeypatch):
+@pytest.mark.parametrize("capitalized_fields", [False, True])
+@pytest.mark.parametrize("claim_status", [204, 410])
+def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(
+    monkeypatch, capitalized_fields, claim_status
+):
     requests, commands = [], []
 
     async def account(request):
         requests.append(request.path)
-        assert dict(request.query) == {
-            "username": "example-user",
-            "apikey": "example-key",
-        }
-        return web.json_response({"UserID": 30})
+        assert not request.query
+        assert request.headers["X-PiShock-Api-Key"] == "example-key"
+        return web.json_response({"UserId": 30, "Username": "example-user"})
 
-    async def shares(request):
+    async def claim(request):
         requests.append(request.path)
-        assert dict(request.query) == {
-            "UserId": "30",
-            "Token": "example-key",
-            "api": "true",
-        }
-        return web.json_response({"owner": [40, 41]})
+        assert request.headers["X-PiShock-Api-Key"] == "example-key"
+        assert not request.query
+        assert await request.json() == {"Shares": ["example-share"]}
+        return web.Response(status=claim_status)
 
     async def devices(request):
         requests.append(request.path)
-        assert request.query.getall("shareIds") == ["40", "41"]
-        assert request.query["api"] == "true"
-        assert request.query["Token"] == "example-key"
-        return web.json_response({"owner": [target(shareCode="other"), target()]})
+        assert request.headers["X-PiShock-Api-Key"] == "example-key"
+        assert not request.query
+        records = [shared_target(shareCode="other"), shared_target()]
+        if capitalized_fields:
+            records = [
+                {key[:1].upper() + key[1:]: value for key, value in record.items()}
+                for record in records
+            ]
+        return web.json_response(records)
 
     async def broker(request):
         assert dict(request.query) == {
             "Username": "example-user",
             "ApiKey": "example-key",
         }
+        assert request.headers["X-PiShock-Api-Key"] == "example-key"
         websocket = web.WebSocketResponse()
         await websocket.prepare(request)
         commands.append(await websocket.receive_json())
@@ -69,9 +84,9 @@ def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(monkey
 
     async def run():
         app = web.Application()
-        app.router.add_get("/account", account)
-        app.router.add_get("/PiShock/GetShareCodesByOwner", shares)
-        app.router.add_get("/PiShock/GetShockersByShareIds", devices)
+        app.router.add_get("/Account", account)
+        app.router.add_put("/Share", claim)
+        app.router.add_get("/Share/GetShared", devices)
         app.router.add_get("/v2", broker)
         runner = web.AppRunner(app)
         await runner.setup()
@@ -79,23 +94,24 @@ def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(monkey
         await site.start()
         port = site._server.sockets[0].getsockname()[1]
         base = f"http://127.0.0.1:{port}"
-        monkeypatch.setattr(api, "AUTH_URL", f"{base}/account")
-        monkeypatch.setattr(api, "API_URL", f"{base}/PiShock")
+        monkeypatch.setattr(api, "AUTH_URL", f"{base}/Account")
+        monkeypatch.setattr(api, "API_URL", base)
         monkeypatch.setattr(api, "BROKER_URL", f"ws://127.0.0.1:{port}/v2")
         try:
             client = PiShockClient("example-user", "example-key", "example-share")
             await client.resolve()
             assert commands == []
             await client.beep(duration=0.1)
+            await client.beep(duration=1, volume=60)
             await client.buzz(duration=1.5, intensity=20)
         finally:
             await runner.cleanup()
 
     asyncio.run(run())
     assert len(requests) == 3
-    assert len(commands) == 2
+    assert len(commands) == 3
     for command, (mode, intensity, duration) in zip(
-        commands, [("b", 0, 100), ("v", 20, 1500)]
+        commands, [("b", 100, 100), ("b", 60, 1000), ("v", 20, 1500)]
     ):
         assert command == {
             "Operation": "PUBLISH",
@@ -122,6 +138,99 @@ def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(monkey
 
 
 @pytest.mark.parametrize(
+    "account",
+    [
+        {"UserId": 30, "Username": "different-user"},
+        {"UserId": 30},
+        {"UserId": 30, "Username": None},
+        {"UserId": 0, "Username": "example-user"},
+        {"UserID": 30, "Username": "example-user"},
+    ],
+)
+def test_invalid_or_mismatched_account_stops_before_device_discovery(
+    monkeypatch, account
+):
+    client = resolved_client()
+    lookup = AsyncMock(return_value=account)
+    monkeypatch.setattr(client, "_get", lookup)
+    with pytest.raises(PiShockError) as error:
+        asyncio.run(client.resolve())
+    assert client._target is None
+    assert lookup.await_count == 1
+    assert "example-key" not in str(error.value)
+    assert "different-user" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [shared_target(shareCode="different-share")],
+        [shared_target(), shared_target()],
+    ],
+)
+def test_discovery_does_not_select_an_unmatched_or_ambiguous_share(
+    monkeypatch, records
+):
+    client = resolved_client()
+    lookup = AsyncMock(
+        side_effect=[
+            {"UserId": 30, "Username": "example-user"},
+            records,
+        ]
+    )
+    monkeypatch.setattr(client, "_get", lookup)
+    claim = AsyncMock()
+    monkeypatch.setattr(client, "_claim_share", claim)
+    with pytest.raises(PiShockError, match="match exactly one"):
+        asyncio.run(client.resolve())
+    assert client._target is None
+    assert lookup.await_count == 2
+    claim.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_share_registration_rejection_is_sanitized(status):
+    response = AsyncMock()
+    response.status = status
+    response.__aenter__.return_value = response
+    session = Mock()
+    session.put.return_value = response
+    with pytest.raises(PiShockError, match="register") as error:
+        asyncio.run(resolved_client()._claim_share(session))
+    assert "example-key" not in str(error.value)
+    assert "example-share" not in str(error.value)
+    response.json.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"paused": True},
+        {"sharePaused": True},
+        {"canBeep": False, "canVibrate": False},
+    ],
+)
+def test_registered_share_still_requires_unpaused_permitted_device(
+    monkeypatch, changes
+):
+    client = resolved_client()
+    monkeypatch.setattr(
+        client,
+        "_get",
+        AsyncMock(
+            side_effect=[
+                {"UserId": 30, "Username": "example-user"},
+                [shared_target(**changes)],
+            ]
+        ),
+    )
+    monkeypatch.setattr(client, "_claim_share", AsyncMock())
+    with pytest.raises(PiShockError):
+        asyncio.run(client.resolve())
+    assert client._target is None
+
+
+@pytest.mark.parametrize(
     ("mode", "duration", "intensity", "changes"),
     [
         ("s", 1, 10, {}),
@@ -131,7 +240,12 @@ def test_current_api_resolves_share_and_only_publishes_beep_and_vibration(monkey
         ("v", float("nan"), 10, {}),
         ("v", 1, True, {}),
         ("v", 1, 26, {}),
-        ("b", 1, 0, {"canBeep": False}),
+        ("b", 1, 0, {}),
+        ("b", 1, 101, {}),
+        ("b", 1, True, {}),
+        ("v", 2, 10, {"maxDuration": 1}),
+        ("b", 2, 100, {"maxDuration": 1}),
+        ("b", 1, 100, {"canBeep": False}),
         ("v", 1, 10, {"canVibrate": False}),
         ("v", 1, 10, {"isPaused": True}),
     ],

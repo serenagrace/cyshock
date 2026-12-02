@@ -10,7 +10,7 @@ from discord import app_commands
 
 from cyshock import applications
 from cyshock.api import PiShockError
-from cyshock.applications import PiShockCommands
+from cyshock.applications import CyShockCommands
 
 
 def interaction():
@@ -18,6 +18,7 @@ def interaction():
         user=SimpleNamespace(id=42, name="example-discord-user"),
         client=SimpleNamespace(
             owner="42",
+            perms_check=Mock(return_value=True),
             config=Config({"cyshock": {"username": "example-user"}}),
             env={
                 "PISHOCK_API_KEY": "example-key",
@@ -29,20 +30,22 @@ def interaction():
     )
 
 
-def test_owner_only_commands_enable_without_activation_and_disable(monkeypatch):
+def test_permitted_commands_enable_without_activation_and_disable(monkeypatch):
     client = SimpleNamespace(resolve=AsyncMock(), beep=AsyncMock(), buzz=AsyncMock())
     factory = Mock(return_value=client)
     monkeypatch.setattr(applications, "PiShockClient", factory)
 
     async def run():
-        commands = PiShockCommands()
+        commands = CyShockCommands()
         itx = interaction()
-        assert commands.allowed_contexts.dm_channel
-        assert not commands.allowed_contexts.guild
         assert await commands.interaction_check(itx)
+        itx.client.perms_check.assert_called_once_with(itx, perm="cyshock")
         itx.user.id = 7
-        with pytest.raises(app_commands.CheckFailure, match="owner"):
+        assert await commands.interaction_check(itx)
+        itx.client.perms_check.return_value = False
+        with pytest.raises(app_commands.CheckFailure, match="cyshock"):
             await commands.interaction_check(itx)
+        itx.client.perms_check.return_value = True
         itx.user.id = 42
         with pytest.raises(app_commands.CheckFailure, match="enable"):
             await commands.beep.callback(commands, itx)
@@ -50,8 +53,10 @@ def test_owner_only_commands_enable_without_activation_and_disable(monkeypatch):
         client.resolve.assert_awaited_once()
         client.beep.assert_not_awaited()
         client.buzz.assert_not_awaited()
-        await commands.beep.callback(commands, itx, duration=0.5)
-        client.beep.assert_awaited_once_with(duration=0.5, user="example-discord-user")
+        await commands.beep.callback(commands, itx, duration=0.5, volume=60)
+        client.beep.assert_awaited_once_with(
+            duration=0.5, volume=60, user="example-discord-user"
+        )
         await commands.buzz.callback(commands, itx, duration=1, intensity=10)
         client.buzz.assert_awaited_once_with(
             duration=1, intensity=10, user="example-discord-user"
@@ -74,7 +79,7 @@ def test_owner_only_commands_enable_without_activation_and_disable(monkeypatch):
 
 def test_failed_or_concurrent_operations_do_not_queue_and_fail_disabled():
     async def run():
-        commands = PiShockCommands()
+        commands = CyShockCommands()
         client = SimpleNamespace(
             beep=AsyncMock(side_effect=PiShockError("Not confirmed."))
         )
@@ -89,7 +94,9 @@ def test_failed_or_concurrent_operations_do_not_queue_and_fail_disabled():
         assert commands._api is None
         with pytest.raises(app_commands.CheckFailure, match="enable"):
             await commands.beep.callback(commands, itx)
-        client.beep.assert_awaited_once()
+        client.beep.assert_awaited_once_with(
+            duration=1.0, volume=100, user="example-discord-user"
+        )
         itx.followup.send.assert_not_awaited()
 
     asyncio.run(run())
@@ -104,7 +111,7 @@ def test_failed_enable_does_not_keep_previously_enabled_access(monkeypatch):
     monkeypatch.setattr(applications, "PiShockClient", Mock(return_value=client))
 
     async def run():
-        commands = PiShockCommands()
+        commands = CyShockCommands()
         commands._api = object()
         with pytest.raises(app_commands.CheckFailure, match="Access denied"):
             await commands.enable.callback(commands, interaction())

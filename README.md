@@ -1,7 +1,7 @@
 # CyShock
 
 A Cynthia plugin for PiShock, using PiShock's
-current HTTP discovery API and WebSocket v2 broker. It does not use the legacy
+current unified HTTP API and WebSocket v2 broker. It does not use the legacy
 `pishock` Python package.
 
 ## Installation
@@ -40,28 +40,36 @@ PISHOCK_SHARE_CODE=your-share-code
 ```
 
 Use an API key generated after **2024-10-15**, as required by the WebSocket API.
-The share code must already be accessible to that PiShock account and permit
-desired operations. Paused shares and operations outside the share's
-permissions or intensity limit are rejected.
+On enable, CyShock authenticates with `https://api.pishock.com/Account`,
+registers the configured share code with that API key using `PUT /Share`, and
+resolves it through `/Share/GetShared`. Already-registered codes are accepted.
+These API-key shares are separate from the website share list; no manual device
+or hub IDs are required. HTTP account/share requests send the API key in a
+header, not query strings.
+
+The share must permit the desired operations. Both device and share pause
+settings are respected; enabling never unpauses anything or changes permissions.
+Operations outside the share's duration or intensity limits are rejected.
 
 ## Commands
 
-All commands are restricted to the configured bot owner in DMs.
+Commands require Cynthia's `cyshock` permission, rather than an owner-only DM
+check. The configured bot owner retains access.
 
 | Command | Behavior |
 | --- | --- |
-| `/pishock enable` | Validate credentials and the share without activating the device. |
-| `/pishock disable` | Disable future requests. |
-| `/pishock status` | Show local enabled/busy state without contacting PiShock. |
-| `/pishock beep duration:1` | Request a finite beep; duration defaults to 1 second. |
-| `/pishock buzz duration:1 intensity:10` | Request a finite vibration; intensity defaults to 10. |
-| `/pishock shock duration:0.3 intensity:10` | Request a finite shock; intensity defaults to 10. |
+| `/cyshock enable` | Register the configured share with the API key and validate access without activating the device. |
+| `/cyshock disable` | Disable future requests. |
+| `/cyshock status` | Show local enabled/busy state without contacting PiShock. |
+| `/cyshock beep duration:1 volume:100` | Request a finite beep; defaults to 1 second at volume 100. |
+| `/cyshock buzz duration:1 intensity:10` | Request a finite vibration; intensity defaults to 10. |
+| `/cyshock shock duration:0.3 intensity:10` | Request a finite shock; intensity defaults to 10. |
 
 CyShock starts **disabled** on every bot restart or application reload. Enable
 is a session-only switch; it is not saved. Durations are restricted to
-0.1-5 seconds and vibration intensity to 1-100, additionally limited by the
-share's permissions. Each action opens a short-lived connection; no background
-worker, automatic activation, continuous command, or automatic retry is used.
+0.1-5 seconds, beep volume to 1-100, and vibration intensity to 1-100, additionally
+limited by the share's permissions. Each action opens a short-lived connection;
+no background worker, automatic activation, continuous command, or automatic retry is used.
 The application serializes requests and rejects concurrent commands rather
 than queuing device activations. Disable cannot interrupt an in-flight request.
 
@@ -70,7 +78,7 @@ device physically responded. If delivery fails or is unconfirmed, CyShock
 disables itself. Check the device before enabling and trying again: a failed
 acknowledgment does not prove that the action did not occur.
 
-Reference: [PiShock API documentation](https://docs.pishock.com/pishock/api-documentation/pishock-api-documentation.html)
+Reference: [current PiShock HTTP API](https://api.pishock.com/swagger/index.html)
 and [WebSocket v2 documentation](https://docs.pishock.com/pishock/api-documentation/websocket-api-documentation.html).
 
 ## Development

@@ -1,4 +1,4 @@
-"""Owner-only, on-demand PiShock beep and vibration commands."""
+"""Permission-checked, on-demand PiShock commands."""
 
 import asyncio
 
@@ -10,10 +10,10 @@ from discord import app_commands
 from .api import PiShockClient, PiShockError
 
 
-class PiShockCommands(PermGroup):
+class CyShockCommands(PermGroup):
     def __init__(self):
         super().__init__(
-            name="pishock", description="PiShock control.", permission="cyshock"
+            name="cyshock", description="PiShock control.", permission="cyshock"
         )
         self._api = None
         self._lock = asyncio.Lock()
@@ -22,7 +22,9 @@ class PiShockCommands(PermGroup):
         if self._lock.locked():
             raise app_commands.CheckFailure("Another PiShock request is in progress.")
 
-    @app_commands.command(name="enable", description="Enable beep and vibration only.")
+    @app_commands.command(
+        name="enable", description="Register and enable PiShock access."
+    )
     async def enable(self, interaction: discord.Interaction):
         self.check_busy()
         async with self._lock:
@@ -70,7 +72,7 @@ class PiShockCommands(PermGroup):
         self.check_busy()
         async with self._lock:
             if self._api is None:
-                raise app_commands.CheckFailure("Run `/pishock enable` first.")
+                raise app_commands.CheckFailure("Run `/cyshock enable` first.")
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
                 if operation == "beep":
@@ -87,7 +89,7 @@ class PiShockCommands(PermGroup):
                     f"{error} CyShock is now disabled; re-enable it before another request."
                 ) from None
             await interaction.followup.send(
-                f"PiShock {operation} request sent successfully.",
+                f"PiShock {operation} request accepted.",
                 ephemeral=True,
             )
 
@@ -96,9 +98,14 @@ class PiShockCommands(PermGroup):
         self,
         interaction: discord.Interaction,
         duration: app_commands.Range[float, 0.1, 5.0] = 1.0,
+        volume: app_commands.Range[int, 1, 100] = 100,
     ):
         await self.actuate(
-            interaction, "beep", duration=duration, user=interaction.user.name
+            interaction,
+            "beep",
+            duration=duration,
+            volume=volume,
+            user=interaction.user.name,
         )
 
     @app_commands.command(name="buzz", description="Send a vibration.")
@@ -132,5 +139,5 @@ class PiShockCommands(PermGroup):
         )
 
 
-pishock = PiShockCommands()
-__application__ = pishock
+cyshock = CyShockCommands()
+__application__ = cyshock

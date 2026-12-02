@@ -5,8 +5,8 @@ import re
 
 import aiohttp
 
-AUTH_URL = "https://auth.pishock.com/Auth/GetUserIfAPIKeyValid"
-API_URL = "https://ps.pishock.com/PiShock"
+API_URL = "https://api.pishock.com"
+AUTH_URL = f"{API_URL}/Account"
 BROKER_URL = "wss://broker.pishock.com/v2"
 TIMEOUT_SECONDS = 10
 
@@ -41,53 +41,55 @@ class PiShockClient:
         self._user_id = None
         self._target = None
 
-    async def _get(self, session, url, params):
-        async with session.get(url, params=params, allow_redirects=False) as response:
+    async def _get(self, session, url):
+        async with session.get(
+            url,
+            headers={"X-PiShock-Api-Key": self._api_key},
+            allow_redirects=False,
+        ) as response:
             if response.status != 200:
                 raise PiShockError(
                     "PiShock rejected the lookup. Check credentials and share access."
                 )
             return await response.json(content_type=None)
 
+    async def _claim_share(self, session):
+        async with session.put(
+            f"{API_URL}/Share",
+            json={"Shares": [self._share_code]},
+            headers={"X-PiShock-Api-Key": self._api_key},
+            allow_redirects=False,
+        ) as response:
+            if response.status not in (204, 410):
+                raise PiShockError(
+                    "Could not register the configured PiShock share code. "
+                    "Check the code and API-key permissions."
+                )
+
     async def resolve(self):
-        """Validate credentials and share permissions without activating a device."""
+        """Register and resolve the configured share without activating a device."""
         self._target = None
         try:
             async with asyncio.timeout(TIMEOUT_SECONDS):
                 async with aiohttp.ClientSession() as session:
-                    account = await self._get(
-                        session,
-                        AUTH_URL,
-                        {"apikey": self._api_key, "username": self.username},
-                    )
-                    self._user_id = positive_id(account["UserID"])
-                    auth = {
-                        "UserId": str(self._user_id),
-                        "Token": self._api_key,
-                        "api": "true",
-                    }
-                    shares = await self._get(
-                        session, f"{API_URL}/GetShareCodesByOwner", auth
-                    )
-                    share_ids = [
-                        positive_id(share_id)
-                        for owned in shares.values()
-                        for share_id in owned
-                    ]
-                    if not share_ids:
+                    account = await self._get(session, AUTH_URL)
+                    self._user_id = positive_id(account["UserId"])
+                    if (
+                        not isinstance(account.get("Username"), str)
+                        or account["Username"].casefold() != self.username.casefold()
+                    ):
                         raise PiShockError(
-                            "No PiShock shares are available to this account."
+                            "The configured `cyshock.username` does not match the PiShock API key's account."
                         )
-                    params = list(auth.items()) + [
-                        ("shareIds", str(share_id)) for share_id in share_ids
-                    ]
-                    devices = await self._get(
-                        session, f"{API_URL}/GetShockersByShareIds", params
-                    )
+                    await self._claim_share(session)
+                    devices = await self._get(session, f"{API_URL}/Share/GetShared")
+            targets = (
+                {key[:1].lower() + key[1:]: value for key, value in target.items()}
+                for target in devices
+            )
             matches = [
                 target
-                for owned in devices.values()
-                for target in owned
+                for target in targets
                 if target.get("shareCode") == self._share_code
             ]
             if len(matches) != 1:
@@ -95,15 +97,20 @@ class PiShockClient:
                     "The configured PiShock share code must match exactly one accessible device."
                 )
             target = matches[0]
-            positive_id(target["clientId"])
-            positive_id(target["shockerId"])
-            if target.get("isPaused") is not False:
-                raise PiShockError("The PiShock share is paused or unavailable.")
+            target["clientId"] = positive_id(target["clientId"])
+            target["shockerId"] = positive_id(target["id"])
+            if (
+                target.get("paused") is not False
+                or target.get("sharePaused") is not False
+            ):
+                raise PiShockError(
+                    "The PiShock device or share is paused or unavailable."
+                )
             if not any(target.get(key) is True for key in ("canBeep", "canVibrate")):
                 raise PiShockError(
                     "The PiShock share allows neither beep nor vibration."
                 )
-            self._target = target
+            self._target = target | {"isPaused": False}
         except PiShockError:
             raise
         except (
@@ -118,8 +125,8 @@ class PiShockClient:
                 "Could not validate PiShock access. Check credentials, share access, and connectivity."
             ) from None
 
-    async def beep(self, duration=1.0, user=None):
-        await self._publish("b", duration, 0, user)
+    async def beep(self, duration=1.0, user=None, *, volume=100):
+        await self._publish("b", duration, volume, user)
 
     async def buzz(self, duration=1.0, intensity=10, user=None):
         await self._publish("v", duration, intensity, user)
@@ -132,10 +139,8 @@ class PiShockClient:
             raise PiShockError("Only beep and vibration are supported.")
         if type(duration) not in (int, float) or not 0.1 <= duration <= 5:
             raise PiShockError("Duration must be between 0.1 and 5 seconds.")
-        if type(intensity) is not int or (
-            mode in ("v", "s") and not 1 <= intensity <= 100
-        ):
-            raise PiShockError("Intensity must be an integer from 1 to 100.")
+        if type(intensity) is not int or not 1 <= intensity <= 100:
+            raise PiShockError("Intensity or volume must be an integer from 1 to 100.")
         target = self._target
         if target is None:
             raise PiShockError("Enable CyShock first.")
@@ -148,6 +153,14 @@ class PiShockClient:
 
         if target.get("isPaused") is not False or permissions[mode] is not True:
             raise PiShockError("This PiShock share does not permit that operation.")
+        # Share limits use seconds; broker payloads use milliseconds.
+        maximum_duration = target.get("maxDuration")
+        if (
+            type(maximum_duration) is not int
+            or maximum_duration < 1
+            or duration > maximum_duration
+        ):
+            raise PiShockError("Duration exceeds the PiShock share's limit.")
         if mode in ("v", "s"):
             maximum = target.get("maxIntensity")
             if type(maximum) is not int or intensity > maximum:
@@ -185,6 +198,7 @@ class PiShockClient:
                     async with session.ws_connect(
                         BROKER_URL,
                         params={"Username": self.username, "ApiKey": self._api_key},
+                        headers={"X-PiShock-Api-Key": self._api_key},
                         max_msg_size=65536,
                     ) as websocket:
                         await websocket.send_json(payload)
