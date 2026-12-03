@@ -7,10 +7,39 @@ import pytest
 from cynthia.plugins import Plugin, PluginManager, read_manifest
 from cynthia.utils.config import Config
 from discord import app_commands
+from host_support import cynthia_host
 
 from cyshock import applications
 from cyshock.api import PiShockError
 from cyshock.applications import CyShockCommands
+
+
+def test_enable_uses_real_host_config_without_device_actions(cynthia_host, monkeypatch):
+    async def run():
+        api = SimpleNamespace(
+            resolve=AsyncMock(), beep=AsyncMock(), buzz=AsyncMock(), shock=AsyncMock()
+        )
+        factory = Mock(return_value=api)
+        monkeypatch.setattr(applications, "PiShockClient", factory)
+        async with cynthia_host({"cyshock": {"username": "example-user"}}) as bot:
+            bot.env.PISHOCK_API_KEY = "example-key"
+            bot.env.PISHOCK_SHARE_CODE = "example-share"
+            interaction = SimpleNamespace(
+                client=bot,
+                response=SimpleNamespace(defer=AsyncMock()),
+                followup=SimpleNamespace(send=AsyncMock()),
+            )
+            commands = CyShockCommands()
+            await commands.enable.callback(commands, interaction)
+            factory.assert_called_once_with(
+                "example-user", "example-key", "example-share"
+            )
+            api.resolve.assert_awaited_once()
+            api.beep.assert_not_awaited()
+            api.buzz.assert_not_awaited()
+            api.shock.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 def interaction():
